@@ -12,8 +12,6 @@ The overall framework of **AffiEvo-RMI** is illustrated below.
 
 ## Repository Layout
 
-The Python imports require `predictor.py` and `optimizer.py` inside `models/`, and `chem_utils.py` and `train_metrics.py` inside `utils/`. Arrange the repository from its root as follows:
-
 ```text
 AffiEvo-RMI/
 ├── README.md
@@ -22,13 +20,15 @@ AffiEvo-RMI/
 ├── create_data.py
 ├── training.py
 ├── inference.py
+├── evaluate_optimization.py
 ├── models/
 │   ├── predictor.py
 │   └── optimizer.py
 ├── utils/
 │   ├── chem_utils.py
 │   ├── train_metrics.py
-│   └── sascorer.py                   # Required for reliable SA scoring
+│   ├── sascorer.py
+│   └── fpscores.pkl.gz               # SA fragment scores
 ├── pre-train/
 │   └── RNA-FM/
 │       ├── config.json
@@ -39,32 +39,45 @@ AffiEvo-RMI/
 │   │   ├── Molecule.xlsx
 │   │   ├── RNA.xlsx
 │   │   └── RNA-Molecule.xlsx
-│   └── processed/                    # Generated caches, splits, statistics
+│   └── processed/
+│       ├── RNA-Molecule_random_fold1_tra.csv
+│       ├── RNA-Molecule_random_fold1_val.csv
+│       ├── RNA-Molecule_random_fold1_tes.csv
+│       ├── RNA-Molecule_random_fold1_train_y_stats.pt
+│       ├── ...                       # Corresponding files for folds 2–10
+│       └── RNA-Molecule_random_split_manifest.json
 ├── results/
-│   ├── models/                       # Trained checkpoints
-│   ├── predictor/                    # Fold-level training/evaluation logs
-│   └── optimizer/                    # Fold-level optimization CSV files
+│   ├── models/
+│   │   └── random_best_predictor_fold1.pt
+│   └── optimization/
+│       └── optimization_cases.csv
 ├── figures/
-│   └── framework.png                 # Framework diagram used in this README
+│   └── framework.png
 └── predict/
-    ├── test_data.csv                 # User-provided inference input
-    └── results_inference.csv         # Generated inference output
+    ├── test_data.csv
+    └── results_inference.csv
 ```
 
-`data/processed/`, `results/`, and inference output files are generated during execution. `optuna.py` is optional for the main training and inference workflow. The RNA-FM weights, datasets, and trained checkpoints must be obtained or generated separately; they are not created by cloning source code.
+The retained dataset, fixed random-interaction partitions and training-derived normalization parameters, a fold-1 predictor checkpoint, and the original case-level optimization results are included. RNA-FM weights must be obtained separately. Feature caches and additional training or optimization outputs are generated during execution.
 
 ## Environment
 
 The supplied `environment.yml` describes an environment named **AffiEvo-RMI** with Python 3.11. The project relies on PyTorch, PyTorch Geometric, Transformers, RDKit, NumPy, pandas, SciPy, scikit-learn, and OpenPyXL.
 
-On a compatible system, an installation attempt can start with:
+Create the environment and run the commands from the repository root:
 
 ```bash
 conda env create -f environment.yml
 conda activate AffiEvo-RMI
 ```
 
-**Environment portability:** The uploaded environment files are exports of a particular Linux/CUDA setup. `requirements.txt` contains machine-local `file:///...` references and CUDA-specific package builds, so `pip install -r requirements.txt` may fail unchanged on another machine. Install compatible PyTorch/PyG wheels for your CUDA or CPU environment and adjust the dependency files as needed. The commands in this README have been checked against the script interfaces, but the complete environment has not been reproduced here.
+Alternatively, on a compatible Linux x86_64 system with Python 3.11 and CUDA 12.1:
+
+```bash
+pip install -r requirements.txt
+```
+
+The reference environment uses Python 3.11.11, PyTorch 2.5.1, CUDA 12.1, PyTorch Geometric 2.7.0, and RDKit 2024.09.6. `requirements.txt` specifies the corresponding CUDA/PyG wheel sources and pinned project dependencies. Other platforms or CUDA versions may require compatible alternative wheels.
 
 ### RNA-FM weights
 
@@ -74,17 +87,17 @@ Both `create_data.py` and `inference.py` read RNA-FM from:
 pre-train/RNA-FM/
 ```
 
-Provide the matching model configuration, tokenizer assets, and weights. The current loader uses `torch.load()` for the weight file, so a PyTorch-compatible `pytorch_model.bin` is the safe format for these scripts. Although the code checks for a `model.safetensors` filename, it does not use a Safetensors-specific loader.
+Place the compatible RNA-FM configuration, tokenizer files, and `pytorch_model.bin` weights in this directory.
 
 RNA-FM tokenization uses a maximum of **1,024 input tokens**; the downstream dataset representation is padded or truncated to **401 embedding positions** by default. These limits refer to different processing stages.
 
 ### Synthetic-accessibility scorer
 
-`models/optimizer.py` and `utils/chem_utils.py` import the SA scorer as `from utils import sascorer`. Ensure that a compatible `utils/sascorer.py` implementation is available (or adapt these imports to an installed SA scorer). Without it, SA scores can be unavailable or replaced with failure values, making the chemical constraints and optimization-success flags unreliable.
+The SA scorer and its fragment-score file are included as `utils/sascorer.py` and `utils/fpscores.pkl.gz`. Keep both files in the `utils/` directory.
 
 ## Data Preparation
 
-Place three Excel workbooks under `data/RNA-Molecule/`.
+The retained dataset is included under `data/RNA-Molecule/` and contains 289 RNA targets, 738 molecules, and 1,328 RNA–molecule interactions.
 
 | File | Required columns | Purpose |
 |---|---|---|
@@ -92,7 +105,7 @@ Place three Excel workbooks under `data/RNA-Molecule/`.
 | `RNA.xlsx` | `RNA_ID`, `RNA_Sequence` | Maps RNA identifiers to nucleotide sequences |
 | `RNA-Molecule.xlsx` | `RNA_ID`, `Molecule_ID`, `pKd` | RNA–molecule pairs with **continuous numeric** binding affinity labels |
 
-The IDs in the interaction table must match those in the molecule and RNA tables. The expected RNA column is `RNA_Sequence`, **not** `1D Sequence`; the task label is `pKd`, **not** `label`.
+The IDs in the interaction table must match those in the molecule and RNA tables.
 
 To prepare the default ten-fold random-interaction data separately:
 
@@ -100,11 +113,13 @@ To prepare the default ten-fold random-interaction data separately:
 python create_data.py
 ```
 
-This generates RNA-FM embeddings, molecular graph and fingerprint features, train/validation/test splits, fold-specific target normalization statistics, and PyTorch Geometric caches under `data/processed/`.
+This prepares RNA-FM embeddings, molecular graph and fingerprint features, fold-specific target normalization statistics, and PyTorch Geometric caches under `data/processed/`.
+
+The included split manifest identifies the fixed ten-fold random-interaction partitions (seed 42; validation fraction 0.1 of the outer training pool). `create_data.py` uses these CSVs directly and preserves their row order when the manifest is present. The partitions were reconstructed using the original split-generation procedure; all 1,328 held-out records and their within-fold order match the archived optimization cases. Exact historical training/validation membership has not been independently established. Use a separate workspace for different split settings.
 
 You may skip the separate preparation command because `training.py` calls the data-preparation routine itself.
 
-**Supported split in the supplied code:** `create_data.py` and `training.py` currently support `--split_mode random` only. Do not assume a molecular-scaffold split is available in this code version.
+The supplied training workflow uses random-interaction cross-validation (`--split_mode random`).
 
 ## Model Training
 
@@ -114,7 +129,7 @@ Run the default training configuration:
 python training.py --stage train --dataset RNA-Molecule --split_mode random --n_splits 10 --seed 42
 ```
 
-Training performs stratified ten-fold splitting with an inner validation subset, fits one predictor per fold, selects checkpoints based on **validation Pearson correlation**, and records regression performance. The main reported metrics include RMSE, MAE, R², Pearson correlation, and Spearman correlation. Labels are normalized using statistics from the corresponding training fold.
+Training uses the supplied stratified ten-fold partitions with an inner validation subset, fits one predictor per fold, selects checkpoints based on **validation Pearson correlation**, and records regression performance. The main reported metrics include RMSE, MAE, R², Pearson correlation, and Spearman correlation. Labels are normalized using statistics from the corresponding training fold.
 
 Default settings in `training.py` include:
 
@@ -132,7 +147,7 @@ Default settings in `training.py` include:
 
 The predictor internally uses half of the configured `num_heads` value for the GATv2 and cross-attention heads, so the default command-line value of 4 corresponds to **2 heads** in those modules.
 
-Saved predictor checkpoints follow this pattern:
+The repository includes `results/models/random_best_predictor_fold1.pt` for direct inference. Training writes fold-specific predictor checkpoints using this naming convention:
 
 ```text
 results/models/random_best_predictor_fold1.pt
@@ -141,11 +156,11 @@ results/models/random_best_predictor_fold2.pt
 results/models/random_best_predictor_fold10.pt
 ```
 
-Epoch-level logs are saved under `results/predictor/`.
+Epoch-level logs are saved under `results/predictor/`. Training can replace the included fold-1 checkpoint; run new training in a separate working copy if the supplied checkpoint is to be preserved.
 
 ## Evolutionary Refinement
 
-To optimize using checkpoints already saved by a matching training run:
+After obtaining or training all ten matching fold checkpoints, optimize the capped per-fold cohort using:
 
 ```bash
 python training.py --stage opt --dataset RNA-Molecule --split_mode random --n_splits 10 --seed 42
@@ -177,7 +192,7 @@ final SA       <= 5.5
 Tanimoto       >= 0.1
 ```
 
-The `training.py` optimization stage currently constructs a **fixed, capped cohort of at most ten distinct RNA targets per outer fold**. Its `results/optimizer/` CSV files should not be described as optimizing every held-out RNA–molecule pair. For an input-defined collection of pairs, use the batch inference workflow below.
+The `training.py` optimization stage constructs a fixed cohort of at most ten distinct RNA targets per outer fold. For evaluation of all held-out RNA–molecule pairs, use `evaluate_optimization.py`; for user-defined pairs, use `inference.py`.
 
 Optimization output filenames follow the pattern:
 
@@ -185,7 +200,23 @@ Optimization output filenames follow the pattern:
 results/optimizer/random_fold1_optimized_<timestamp>.csv
 ```
 
-When reproducing an optimization run, keep the training-fold seed, checkpoint, fold-specific pKd normalization statistics, and optimization thresholds consistent.
+### Full held-out-pair evaluation
+
+The original results for all 1,328 held-out RNA–lead pairs (Table 5) are available in [`results/optimization/optimization_cases.csv`](results/optimization/optimization_cases.csv). This file records the initial and final molecular structures, surrogate-predicted affinities, QED, SA, similarity, and success status. The reported aggregate results can be recalculated directly from this CSV without rerunning molecular optimization.
+
+To evaluate the held-out pairs of the included fold-1 checkpoint:
+
+```bash
+python evaluate_optimization.py --split_mode random --n_splits 10 --folds 1 --sim_cutoff 0.1 --output_dir results/optimization/fold1_reproduction
+```
+
+To rerun the full ten-fold evaluation, first provide the corresponding ten fold-specific checkpoints under `results/models/`:
+
+```bash
+python evaluate_optimization.py --split_mode random --n_splits 10 --sim_cutoff 0.1 --output_dir results/optimization/full_all_test_pairs_reproduction
+```
+
+The evaluator reads the fixed test partitions and training-derived normalization statistics. These commands write to separate output directories and leave the archived `results/optimization/optimization_cases.csv` unchanged. A single checkpoint supports fold-1 inference and evaluation, not the full ten-fold rerun.
 
 ## Batch Inference
 
@@ -226,22 +257,7 @@ python inference.py --mode optimize --input_file predict/test_data.csv --output_
 
 The output includes initial and final surrogate-predicted pKd, predicted ΔpKd, QED and SA scores, Tanimoto similarity, optimization-success status, and selected candidate SMILES.
 
-**Important inference constraints:**
+**Inference notes:**
 
-1. The current `inference.py` uses **fold 1** and loads `data/processed/RNA-Molecule_random_fold1_train_y_stats.pt`; use a checkpoint trained on the same split and fold.
+1. The included fold-1 checkpoint and `data/processed/RNA-Molecule_random_fold1_train_y_stats.pt` are used by default. No model retraining is required for the inference example; the compatible RNA-FM files are still required.
 2. Preserve `data/RNA-Molecule/RNA.xlsx` for cached RNA-embedding lookup. Previously unseen sequences are embedded with the local RNA-FM model.
-3. The scripts produce **predictions**, not experimentally measured binding affinities. Success flags are defined by the computational thresholds above.
-
-## Implementation and Reproducibility Notes
-
-- Execute commands from the repository root, with `models/` and `utils/` arranged as shown above.
-- `training.py` uses `--stage train`, `--stage opt`, or `--stage all`. `inference.py` uses `--mode predict` or `--mode optimize`; the argument names are **not interchangeable**.
-- `optuna.py`, when included, is a parameter-grid runner; it is not needed to use a saved predictor for inference.
-- Training and inference require fold-specific normalization statistics. A checkpoint by itself is insufficient to reconstruct real-scale pKd output in the current implementation.
-- The code relies on an SA scorer but does not include a replacement for missing scorer files.
-- **Version compatibility to fix before execution:** The uploaded `utils/train_metrics.py` still imports `read_raw_data_Molecule_Scaffold` from `create_data.py`, but that function is absent from the uploaded `create_data.py`. Remove the stale import in both locations within `train_metrics.py` or restore a matching implementation. The current training entry point otherwise fails during import.
-- The provided code has been inspected for interface and path consistency; full model training and end-to-end optimization were not run as part of this README update.
-
-## Interpretation
-
-AffiEvo-RMI is intended to support **computational prioritization and lead refinement** for RNA-targeted small molecules. Surrogate-predicted pKd changes, QED, SA, and similarity metrics should not be treated as experimental evidence of binding or biological activity. Independent biochemical and experimental validation remains necessary before further biological or translational use.

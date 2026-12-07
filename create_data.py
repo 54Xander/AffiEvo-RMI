@@ -21,6 +21,7 @@ transformers_logging.set_verbosity_error()
 
 import random
 import hashlib
+import json
 from rdkit import RDLogger
 RDLogger.DisableLog('rdApp.*')
 
@@ -196,7 +197,81 @@ def extract_rna_features(dataset_name, force_recalc=False):
     return rna_dict
 
 
+def load_fixed_random_splits(dataset, n_splits, seed, val_size):
+    """Use the released partitions verbatim when a split manifest is present.
+
+    With no manifest, the original split-generation workflow is unchanged.
+    Use a separate workspace for experiments with different split settings.
+    """
+    base = "data/processed"
+    manifest_path = os.path.join(base, f"{dataset}_random_split_manifest.json")
+    if not os.path.isfile(manifest_path):
+        return None
+
+    with open(manifest_path, encoding="utf-8") as f:
+        manifest = json.load(f)
+    expected = (dataset, "random", int(n_splits), int(seed), float(val_size))
+    recorded = (manifest["dataset"], manifest["split_mode"],
+                manifest["n_splits"], manifest["seed"], manifest["val_size"])
+    if expected != recorded:
+        raise ValueError(
+            "Requested split settings differ from the released partitions. "
+            "Use a separate workspace to generate a new split."
+        )
+
+    def verify_file(path, expected_hash):
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"Missing released file: {path}")
+        with open(path, "rb") as f:
+            actual_hash = hashlib.sha256(f.read()).hexdigest()
+        if actual_hash != expected_hash:
+            raise ValueError(f"Released file checksum mismatch: {path}")
+
+    for path, checksum in manifest["raw_data_sha256"].items():
+        verify_file(path, checksum)
+
+    all_folds = []
+    for fold in range(1, int(n_splits) + 1):
+        prefix = split_prefix(dataset, "random", fold)
+        frames = []
+        for part in ("tra", "val", "tes"):
+            name = f"{prefix}_{part}.csv"
+            path = os.path.join(base, name)
+            verify_file(path, manifest["csv_sha256"][name])
+            # Keep the archived ordering and the existing numeric ID types.
+            frames.append(pd.read_csv(path))
+        all_folds.append(tuple(frames))
+
+    # Normalization and molecular features are derived only from each
+    # archived training partition; the source CSV files are never rewritten.
+    for fold, (df_tra, _, _) in enumerate(all_folds, start=1):
+        lo, hi = get_train_y_stats(df_tra)
+        if not np.isfinite([lo, hi]).all() or hi <= lo:
+            raise ValueError(f"Invalid training-label range in fold {fold}")
+        stats_path = os.path.join(
+            base, f"{split_prefix(dataset, 'random', fold)}_train_y_stats.pt"
+        )
+        if os.path.isfile(stats_path):
+            stats = torch.load(stats_path, map_location="cpu", weights_only=True)
+            if len(stats) != 2 or not np.allclose(
+                    [float(stats[0]), float(stats[1])], [lo, hi], rtol=0, atol=1e-7):
+                raise ValueError(f"Training-label statistics mismatch: {stats_path}")
+        else:
+            save_fold_train_stats(dataset, fold, df_tra, split_mode="random")
+        # These derived files may be generated anew; they are not fixed splits.
+        feature_path = os.path.join(
+            base, f"{split_prefix(dataset, 'random', fold)}_train_mol_features.npz"
+        )
+        if not os.path.isfile(feature_path):
+            save_mol_features(dataset, fold, df_tra, split_mode="random")
+    print("[Info] Using released fixed random-interaction partitions.")
+    return all_folds
+
+
 def read_raw_data_RNA_Molecule(dataset, n_splits, seed, val_size):
+    fixed_folds = load_fixed_random_splits(dataset, n_splits, seed, val_size)
+    if fixed_folds is not None:
+        return fixed_folds
     print(f"[Info] 处理 {dataset} 数据（基于样本的交叉验证）")
     fpath = f"data/{dataset}/"
     df_mol = pd.read_excel(fpath + "Molecule.xlsx")
@@ -249,6 +324,14 @@ def trans(dataset, df_data, tvt_type, seed, fold, train_stats=None, rna_embeddin
     cache_fp = processed_cache_fingerprint(
         seed, n_splits, val_size, split_mode, max_rna_len
     )
+    manifest_path = os.path.join(
+        "data", "processed", f"{dataset}_random_split_manifest.json"
+    )
+    if split_mode == "random" and os.path.isfile(manifest_path):
+        with open(manifest_path, "rb") as f:
+            archive_hash = hashlib.sha256(f.read()).hexdigest()[:12]
+        cache_fp += f"_fixed{archive_hash}"
+
     pyg_data = MultimodalDataset(
         root="data",
         dataset=f"{split_prefix(dataset, split_mode, fold)}_{tvt_type}_L{int(max_rna_len)}_{cache_fp}",
