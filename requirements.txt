@@ -1,0 +1,30 @@
+# AffiEvo-RMI — project dependencies
+# Reference setup: Python 3.11.11, Linux x86_64, CUDA 12.1.
+# Versions are retained from the supplied environment.yml.
+# Other platforms or CUDA versions require compatible PyTorch/PyG wheels.
+--extra-index-url https://download.pytorch.org/whl/cu121
+--find-links https://data.pyg.org/whl/torch-2.5.0+cu121.html
+
+# Core deep-learning stack (Linux x86_64, Python 3.11, CUDA 12.1)
+torch==2.5.1+cu121
+torch-geometric==2.7.0
+torch-scatter==2.1.2+pt25cu121
+torch-sparse==0.6.18+pt25cu121
+torch-cluster==1.6.3+pt25cu121
+torch-spline-conv==1.2.2+pt25cu121
+
+# RNA-FM / Transformers
+transformers==5.0.0
+huggingface-hub==1.3.7
+tokenizers==0.22.2
+safetensors==0.7.0
+accelerate==1.12.0
+
+# Data processing, molecular features and evaluation
+numpy==1.26.4
+pandas==2.3.3
+scipy==1.17.0
+scikit-learn==1.8.0
+rdkit==2024.09.6
+openpyxl==3.1.5
+tqdm==4.67.1
