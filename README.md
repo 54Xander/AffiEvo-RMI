@@ -47,10 +47,8 @@ AffiEvo-RMI/
 │       ├── ...                       # Corresponding files for folds 2–10
 │       └── RNA-Molecule_random_split_manifest.json
 ├── results/
-│   ├── models/
-│   │   └── random_best_predictor_fold1.pt
-│   └── optimization/
-│       └── optimization_cases.csv
+│   └── models/
+│       └── random_best_predictor_fold1.pt
 ├── figures/
 │   └── framework.png
 └── predict/
